@@ -1,0 +1,215 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover">
+<title>마리야 산책가자</title>
+<meta name="claude:search" content="갈색 푸숑 마리가 공원을 달려 30초 뒤 집에 도착하는 세로형 모바일 러너 게임. 터치 2단 점프로 피자와 비행기를 먹고 진돗개와 낭떠러지를 피한다.">
+<link href="https://fonts.googleapis.com/css2?family=Jua&display=swap" rel="stylesheet">
+<style>
+:root{box-sizing:border-box;padding:env(safe-area-inset-top,0) 0 env(safe-area-inset-bottom,0);color-scheme:light}
+@media(prefers-color-scheme:dark){:root:not([data-theme="light"]){color-scheme:dark}}
+:root[data-theme="dark"]{color-scheme:dark}
+html,body{height:100%;margin:0;overflow:hidden}
+body{background:#cfeaff;touch-action:none;user-select:none;-webkit-user-select:none;-webkit-tap-highlight-color:transparent}
+@media(prefers-color-scheme:dark){:root:not([data-theme="light"]) body{background:#17231d}}
+:root[data-theme="dark"] body{background:#17231d}
+canvas{display:block;width:100%;height:100%;object-fit:contain}
+</style>
+</head>
+<body>
+<canvas id="c" width="800" height="1400"></canvas>
+<script>
+// ===== 바꿔 보는 숫자 =====
+const JUMP = 12, GRAVITY = 0.65, START_SPEED = 6.5, MAX_SPEED = 11, TIME = 30;
+
+const g = document.getElementById('c').getContext('2d'); g.scale(2,2);
+const W = 400, G = 540, END = TIME*60;
+// 매 판 순서를 섞어요 (피자 8개, 비행기 4개, 로또는 중간)
+function mix(s){ const a=s.split(' '); for (let i=a.length-1;i>0;i--) { const j=Math.floor(Math.random()*(i+1)); [a[i],a[j]]=[a[j],a[i]]; } return a; }
+function course(){
+  const before=mix('pizza pizza plane plane pair dog dog dog gap big'), after=mix('pizza pizza plane plane pair dog dog gap gap big');
+  // 비행기·연속 피자·로또 앞에는 잠깐 여유
+  return [...before,'friend',...after].flatMap(k=>['plane','pair','friend'].includes(k)?['rest',k]:[k]);
+}
+const TOTAL = {pizza:8, plane:4};
+let PX = 80, queue=[], eaten={pizza:0,plane:0}, met=false, trail=[];
+let y, vy, jumps, items, gaps, score, speed, dist, wait, tick, state='ready', overAt=0, reason='', total=0, ac;
+
+// ===== 소리 (직접 만든 멜로디) =====
+function audio(){ try { ac = ac || new (window.AudioContext||window.webkitAudioContext)(); if (ac.state!=='running') ac.resume(); } catch(e){} }
+function beep(f,d,type='square',v=.06,delay=0,to=f){
+  if (!ac) return;
+  const t=ac.currentTime+delay, o=ac.createOscillator(), a=ac.createGain();
+  o.type=type; o.frequency.setValueAtTime(f,t); o.frequency.exponentialRampToValueAtTime(to,t+d);
+  a.gain.setValueAtTime(v,t); a.gain.exponentialRampToValueAtTime(.001,t+d);
+  o.connect(a).connect(ac.destination); o.start(t); o.stop(t+d);
+}
+const tune=[523,659,784,659,880,784,659,0,587,698,880,698,784,659,523,0], bass=[131,131,175,196];
+function music(){
+  if (tick%10) return;
+  const i=tick/10;
+  if (tune[i%16]) beep(tune[i%16],.14,'square',.035);
+  if (i%2===0) beep(bass[Math.floor(i/8)%4]*(i%4?1.5:1),.16,'triangle',.12);
+}
+const jingle=(notes,type='square')=>notes.forEach((f,i)=>beep(f,.18,type,.07,i*.12));
+
+function reset(){ y=G; vy=0; jumps=0; items=[]; gaps=[]; speed=START_SPEED; dist=0; wait=60; tick=0;
+  queue=course(); eaten={pizza:0,plane:0}; met=false; PX=80; trail=[]; }
+function jump(){
+  audio();
+  if (state==='ready') { state='play'; return; }
+  if (state!=='play') { if (performance.now()-overAt>800) { reset(); state='play'; } return; }
+  if (y<=G+6 && jumps<2) { vy = -(jumps ? JUMP*0.9 : JUMP); beep(jumps?520:330,.15,'sine',.15,0,jumps?1100:700); jumps++; }
+}
+function end(s,why){ state=s; reason=why; overAt=performance.now(); if (s==='home') jingle([523,659,784,1047,784,1047]); else jingle([392,330,262,196],'sawtooth'); }
+function add(type,x,h){ items.push({type,x,y:G-h}); }
+function spawn(){
+  const k=queue.shift(), x=W+40; wait = 44+Math.random()*6;
+  if (k==='rest') wait=26;
+  else if (k==='plane') { add('plane',x+20,215); wait+=30; }
+  else if (k==='pair') { add('pizza',x,120); add('pizza',x+speed*46,120); wait+=70; }
+  else if (k==='gap') { const w=100+Math.random()*60; gaps.push({x,w}); wait+=w/speed; }
+  else if (k==='big') { const w=speed*46; gaps.push({x,w}); wait+=w/speed; } // 2단 점프로만 넘는 구덩이
+  else if (k==='friend') { add('friend',x,24); wait+=15; }
+  else if (k) add(k,x, k==='dog'?24:25);
+}
+function update(){
+  if (state!=='play') return;
+  music(); tick++; dist+=speed;
+  speed = START_SPEED + (MAX_SPEED-START_SPEED)*tick/END;
+  if (--wait<=0 && queue.length) spawn();
+  if (met && PX<115) PX+=1;
+  trail.push(y); if (trail.length>9) trail.shift();
+  for (const o of gaps) o.x-=speed;
+  const hole = gaps.some(o => PX>o.x+10 && PX<o.x+o.w-10);
+  vy+=GRAVITY; y+=vy;
+  if (y>=G && y-vy<=G+1 && !hole) { y=G; vy=0; jumps=0; }
+  if (y>G+130) return end('over','낭떠러지에 떨어졌어요');
+  for (const it of items) {
+    it.x-=speed;
+    const dx=Math.abs(it.x-PX), dy=Math.abs(it.y-(y-24));
+    if (it.type==='friend' && it.x<PX-45) return end('over','로또를 못 만났어요');
+    if ((it.type==='pizza'||it.type==='plane') && it.x<PX-55) return end('over', it.type==='pizza'?'피자를 놓쳤어요':'비행기를 놓쳤어요');
+    if (it.type==='dog') { if (dx<38 && dy<36) return end('over','진돗개를 만났어요'); }
+    else if (it.type==='friend') { if (dx<38 && dy<36) { met=true; it.eaten=true; jingle([659,880,1175,880,1319]); } }
+    else if (it.type==='plane') { if (dx<50 && dy<44) { eaten.plane++; it.eaten=true; jingle([784,988,1175,1568]); } }
+    else if (dx<34 && dy<38) { eaten.pizza++; it.eaten=true; jingle([988,1319]); }
+  }
+  items = items.filter(it=>!it.eaten && it.x>-60);
+  gaps = gaps.filter(o=>o.x+o.w>-10);
+  if (tick>=END) end('home','');
+}
+function oval(x,y,rx,ry,c){ g.fillStyle=c; g.beginPath(); g.ellipse(x,y,rx,ry,0,0,7); g.fill(); }
+function box(x,y,w,h,c,r=0){ g.fillStyle=c; g.beginPath(); g.roundRect(x,y,w,h,r); g.fill(); }
+function tri(c,...p){ g.fillStyle=c; g.strokeStyle=c; g.lineJoin='round'; g.lineWidth=6; g.beginPath(); g.moveTo(p[0],p[1]); g.lineTo(p[2],p[3]); g.lineTo(p[4],p[5]); g.closePath(); g.stroke(); g.fill(); }
+function text(t,x,y,s,a='center',c='#4a3426'){ g.font=`${s}px Jua, system-ui`; g.fillStyle=c; g.textAlign=a; g.textBaseline='middle'; g.fillText(t,x,y); }
+function smile(x,y){ g.strokeStyle='#4a2c1c'; g.lineWidth=1.6; g.beginPath(); g.arc(x-3,y,3,0,3); g.stroke(); g.beginPath(); g.arc(x+3,y,3,.1,3.1); g.stroke(); }
+function eye(x,y){ oval(x,y,4,5,'#2b1a12'); oval(x+1.3,y-2,1.7,1.7,'#fff'); oval(x-1.3,y+2,.8,.8,'#fff'); }
+// 테두리를 먼저, 색을 나중에 칠해 몽글몽글한 털 만들기
+function fluff(list,x,y,edge,fill){ for (const [a,b,r] of list) oval(x+a,y+b,r+2,r+2,edge); for (const [a,b,r] of list) oval(x+a,y+b,r,r,fill); }
+function mari(x,y,kick){
+  const run = y===G && state==='play' ? Math.sin(tick*.45)*6 : 0;
+  const e='#7a4322', f='#b9774a', l='#d29663';
+  if (kick===undefined) for (const d of [-13+run, 8-run]) box(x+d,y-14,10,15,e,5);
+  else { // 뒷다리 차기
+    box(x+8,y-14,10,15,e,5);
+    g.save(); g.translate(x-14,y-16); g.rotate(kick*1.8); box(-5,-2,11,30,e,5); g.restore();
+    for (let i=0;i<4;i++) oval(x-34-kick*(14+i*9),y-2-kick*i*7,4*kick+1,3*kick+1,i%2?'#79c65a':'#c9a56e');
+  }
+  fluff([[-25,-30,10],[-29,-38,8]],x,y,e,l);
+  fluff([[-10,-22,15],[3,-20,14],[-18,-18,9]],x,y,e,f);
+  fluff([[11,-44,22],[-3,-54,11],[9,-63,12],[23,-57,10],[30,-44,9],[-6,-42,11]],x,y,e,l);
+  fluff([[-8,-38,9],[-10,-28,8]],x,y,e,f);
+  oval(x+19,y-37,13,10,'#f0c79c');
+  eye(x+10,y-48); eye(x+27,y-48);
+  oval(x+20,y-40,4.5,3.5,'#2b1a12'); smile(x+20,y-36);
+  oval(x+20,y-29,3,3.5,'#ff8fa0');
+  oval(x+5,y-38,5,3,'#f59a92'); oval(x+33,y-38,4,3,'#f59a92');
+  box(x-1,y-24,22,5,'#ef5b6b',3); oval(x+11,y-17,4,4,'#ffd34d');
+}
+function jindo(x,e='#a9a4b5',f='#fff',run=0){
+  g.lineCap='round';
+  for (const [c,w] of [[e,15],[f,11]]) { g.strokeStyle=c; g.lineWidth=w; g.beginPath(); g.arc(x+20,G-32,10,2.8,6.6); g.stroke(); }
+  for (const d of [-10,9]) { const s=d<0?run:-run; box(x+d+s-1,G-16,12,17,e,6); box(x+d+s+1,G-14,8,13,f,4); }
+  fluff([[4,-22,15],[13,-21,13]],x,G,e,f);
+  for (const s of [-1,1]) { tri(e,x-9+s*21,G-44,x-9+s*17,G-69,x-9+s*4,G-58); tri(f,x-9+s*18,G-47,x-9+s*16,G-64,x-9+s*7,G-55); tri('#ffc2cb',x-9+s*15,G-52,x-9+s*14,G-61,x-9+s*9,G-56); }
+  oval(x-9,G-40,23,21,e); oval(x-9,G-40,21,19,f);
+  if (f!=='#fff') { oval(x-9,G-34,11,8,'#d9a577'); oval(x-17,G-44,6,7,'#fff'); oval(x-1,G-44,6,7,'#fff'); }
+  eye(x-17,G-44); eye(x-1,G-44);
+  oval(x-9,G-37,4,3,'#2b1a12'); smile(x-9,G-33);
+  oval(x-23,G-35,4,2.5,'#ffb3bd'); oval(x+5,G-35,4,2.5,'#ffb3bd');
+}
+// 승무원이 창밖으로 인사하는 비행기
+function plane(x,y){
+  tri('#5a9bea',x-34,y-4,x-50,y-30,x-20,y-8);
+  box(x-46,y-18,94,38,'#8cc0ff',19); box(x-44,y-16,90,34,'#fff',17);
+  tri('#5a9bea',x-14,y+10,x-28,y+32,x+4,y+10);
+  for (const d of [-32,-18]) oval(x+d,y,5,5,'#8cc0ff');
+  // 비행기 위에 올라탄 큰 승무원 얼굴
+  const cx=x+16, cy=y-28;
+  oval(cx,cy+2,27,27,'#4a2c1c'); oval(cx-22,cy+14,10,10,'#4a2c1c');
+  oval(cx+2,cy+5,22,21,'#ffdcc0');
+  oval(cx-4,cy-13,21,9,'#4a2c1c');
+  box(cx-17,cy-33,36,14,'#8fd0ee',7); oval(cx+1,cy-26,3.5,3.5,'#fff');
+  eye(cx-6,cy+3); eye(cx+11,cy+3); smile(cx+3,cy+14);
+  oval(cx-12,cy+12,5,3,'#ff9fa8'); oval(cx+18,cy+12,4,3,'#ff9fa8');
+  box(cx-17,cy+24,40,16,'#8fd0ee',8); tri('#fff',cx-4,cy+26,cx+10,cy+26,cx+3,cy+34);
+}
+function scroll(gap,rate,fn){ const off=(dist*rate)%gap; for(let x=-off;x<W+gap;x+=gap) fn(x); }
+function park(){
+  box(0,0,W,700,'#cfeaff'); oval(330,110,32,32,'#ffe58a');
+  scroll(250,.1,x=>{ oval(x+60,180,36,18,'#fff'); oval(x+90,170,26,20,'#fff'); });
+  scroll(300,.25,x=>oval(x+150,530,200,120,'#bfe3a0'));
+  scroll(170,.5,x=>{ box(x+52,430,14,110,'#9a6a45',4); fluff([[59,412,40],[34,440,28],[86,440,28]],x,0,'#5a9e58','#77bd68'); });
+  box(0,G,W,160,'#e8cfa0'); box(0,G-4,W,16,'#79c65a');
+  scroll(60,1,x=>oval(x+20,585,7,4,'#d3b581'));
+  for (const o of gaps) { box(o.x,G-6,o.w,170,'#4b3428'); box(o.x+8,G+50,o.w-16,110,'#2c1d17'); }
+}
+function house(x){
+  box(x,G-100,110,100,'#fff3d6',6); tri('#e0604f',x-12,G-98,x+55,G-160,x+122,G-98);
+  box(x+40,G-55,30,55,'#9a6a45',6); box(x+12,G-80,22,22,'#9fd8ff',4); box(x+78,G-80,22,22,'#9fd8ff',4);
+}
+function outline(t,x,y,s,c){ g.font=`${s}px Jua, system-ui`; g.textAlign='center'; g.textBaseline='middle'; g.lineJoin='round'; g.lineWidth=12; g.strokeStyle='#fff'; g.strokeText(t,x,y); g.fillStyle=c; g.fillText(t,x,y); }
+function button(t,y){ const k=Math.sin(performance.now()/250)*3; box(80-k,y-26-k/2,240+k*2,52+k,'#ef6b4b',28); text(t,200,y+1,22,'center','#fff'); }
+function title(){
+  outline('마리야',200,100,54,'#b9774a'); outline('산책가자',200,160,60,'#ef6b4b');
+  text('🐾',62,95,30); text('🐾',340,210,26);
+  oval(200,338,100,100,'rgba(255,255,255,.75)');
+  g.save(); g.translate(188,385); g.scale(2,2); mari(0,0); g.restore();
+  [['🍕','8개','#fff1d6'],['✈️','4개','#dcefff'],['🕳️','조심!','#ffe1e4']].forEach(([i,t,c],n)=>{
+    const x=40+n*110; box(x,462,100,90,c,22); text(i,x+50,492,30); text(t,x+50,531,20); });
+  text('로또 만나고 피자·비행기 모두 먹으면 성공!',200,578,17);
+  button('터치해서 출발',626);
+  text('두 번 터치하면 2단 점프',200,674,15);
+}
+function panel(a,b,c){ box(40,190,320,170,'rgba(255,255,255,.93)',20); text(a,200,232,28); text(b,200,280,17); text(c,200,328,18,'center','#d8344f'); }
+// 함께 달리는 로또 (오른쪽을 보게 뒤집기)
+function buddy(x,dy){ g.save(); g.translate(x,dy); g.scale(-1,1); jindo(0,'#15131a','#3a3642', dy===0 && state==='play' ? Math.sin(tick*.45)*6 : 0); g.restore(); text('로또',Math.max(24,x),G-85+dy,18); }
+function draw(){
+  park();
+  if (tick>END-240) house(state==='home' ? 260 : PX+70+(END-tick)*speed);
+  for (const it of items) it.type==='dog' ? jindo(it.x) : it.type==='friend' ? (jindo(it.x,'#15131a','#3a3642'), text('로또',it.x,G-85,18)) : it.type==='plane' ? plane(it.x,it.y) : text('🍕',it.x,it.y,38);
+  if (state==='ready') return title();
+  if (state==='home') { buddy(45,0); g.save(); g.translate(130,G); g.scale(1.8,1.8); mari(0,0,Math.abs(Math.sin((performance.now()-overAt)/110))); g.restore(); }
+  else { if (met) buddy(PX-62,(trail[0]??G)-G); mari(PX,y); }
+  ['pizza','plane'].forEach((k,i)=>text(`${k==='pizza'?'피자':'비행기'} ${eaten[k]}/${TOTAL[k]}`,20,22+i*25,20,'left'));
+  text(`집까지 ${Math.ceil((END-tick)/60)}초`,380,36,20,'right');
+  box(20,62,360,10,'#fff',5); box(20,62,10+350*tick/END,10,'#ef8a4b',5);
+  if (state==='over') panel(reason.startsWith('피자')?'실패':'게임 오버',reason,'터치해서 다시 산책');
+  if (state==='home') panel('산책 성공! 🎉','로또랑 함께 전부 먹고 도착!','터치해서 또 산책가기');
+}
+let last=0;
+function loop(t){
+  last=last||t; let n=0;
+  while (t-last>=1000/60 && n<5) { update(); last+=1000/60; n++; }
+  if (n===5) last=t;
+  draw(); requestAnimationFrame(loop);
+}
+addEventListener('pointerdown',e=>{ e.preventDefault(); jump(); });
+addEventListener('pointerup',audio);
+addEventListener('keydown',e=>{ if([' ','ArrowUp'].includes(e.key)){ e.preventDefault(); if(!e.repeat) jump(); } });
+reset(); requestAnimationFrame(loop);
+</script>
+</body>
+</html>
